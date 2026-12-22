@@ -1,4 +1,4 @@
-"""Capture the CS2 window. Windows uses GDI; other systems return None."""
+"""Capture the CS2 window from the desktop. PrintWindow is unreliable for CS2."""
 
 from __future__ import annotations
 
@@ -7,11 +7,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 CAPTURE_DIR = ROOT / "captures"
+LAST_ERROR = ""
+
+
+def last_error() -> str:
+    return LAST_ERROR
 
 
 def _save_bmp(path: Path, width: int, height: int, bgra: bytes) -> None:
     row = width * 4
-    # BMP stores rows bottom-up and BGRA already matches BMP channel order.
     pixel_bytes = bytearray()
     for y in range(height - 1, -1, -1):
         pixel_bytes.extend(bgra[y * row : (y + 1) * row])
@@ -33,33 +37,70 @@ def _save_bmp(path: Path, width: int, height: int, bgra: bytes) -> None:
     path.write_bytes(bytes(header) + bytes(pixel_bytes))
 
 
+def _find_cs2_hwnd(user32):
+    import ctypes
+    from ctypes import wintypes
+
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def enum_proc(hwnd, _lparam):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return True
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        title = buf.value.lower()
+        if "counter-strike 2" in title or title == "cs2":
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(enum_proc, 0)
+    if found:
+        return found[0]
+    return user32.FindWindowW(None, "Counter-Strike 2")
+
+
 def capture_cs2_bgra():
+    global LAST_ERROR
+    LAST_ERROR = ""
     if not sys.platform.startswith("win"):
+        LAST_ERROR = "capture only runs on Windows"
         return None
     import ctypes
     from ctypes import wintypes
 
     user32 = ctypes.windll.user32
     gdi32 = ctypes.windll.gdi32
-    hwnd = user32.FindWindowW(None, "Counter-Strike 2")
+    try:
+        user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+    hwnd = _find_cs2_hwnd(user32)
     if not hwnd:
+        LAST_ERROR = "CS2 window not found"
         return None
+
     rect = wintypes.RECT()
-    if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
+    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        LAST_ERROR = "could not read CS2 window size"
         return None
+    left, top = int(rect.left), int(rect.top)
     width = int(rect.right - rect.left)
     height = int(rect.bottom - rect.top)
     if width < 100 or height < 100:
+        LAST_ERROR = "CS2 window is too small"
         return None
 
-    hwnd_dc = user32.GetDC(hwnd)
-    mem_dc = gdi32.CreateCompatibleDC(hwnd_dc)
-    bitmap = gdi32.CreateCompatibleBitmap(hwnd_dc, width, height)
+    screen_dc = user32.GetDC(0)
+    mem_dc = gdi32.CreateCompatibleDC(screen_dc)
+    bitmap = gdi32.CreateCompatibleBitmap(screen_dc, width, height)
     gdi32.SelectObject(mem_dc, bitmap)
-    # PW_CLIENTONLY | PW_RENDERFULLCONTENT
-    printed = user32.PrintWindow(hwnd, mem_dc, 3)
-    if not printed:
-        gdi32.BitBlt(mem_dc, 0, 0, width, height, hwnd_dc, 0, 0, 0x00CC0020)
+    # Desktop copy works for windowed and borderless CS2. Exclusive fullscreen can still fail.
+    gdi32.BitBlt(mem_dc, 0, 0, width, height, screen_dc, left, top, 0x00CC0020)
 
     class BITMAPINFOHEADER(ctypes.Structure):
         _fields_ = [
@@ -82,12 +123,12 @@ def capture_cs2_bgra():
     header.biHeight = -height
     header.biPlanes = 1
     header.biBitCount = 32
-    header.biCompression = 0
     buf = (ctypes.c_char * (width * height * 4))()
     gdi32.GetDIBits(mem_dc, bitmap, 0, height, buf, ctypes.byref(header), 0)
     gdi32.DeleteObject(bitmap)
     gdi32.DeleteDC(mem_dc)
-    user32.ReleaseDC(hwnd, hwnd_dc)
+    user32.ReleaseDC(0, screen_dc)
+    LAST_ERROR = ""
     return width, height, bytes(buf)
 
 
@@ -109,8 +150,7 @@ def crop_bgra(frame, left: int, top: int, right: int, bottom: int):
 
 def killfeed_crop(frame):
     width, height, _bgra = frame
-    # CS2 kill feed sits in the top-right corner.
-    return crop_bgra(frame, int(width * 0.62), int(height * 0.04), int(width * 0.995), int(height * 0.38))
+    return crop_bgra(frame, int(width * 0.55), 0, width, int(height * 0.42))
 
 
 def save_capture(name: str, frame) -> Path:
@@ -119,3 +159,12 @@ def save_capture(name: str, frame) -> Path:
     width, height, bgra = frame
     _save_bmp(path, width, height, bgra)
     return path
+
+
+def frame_fingerprint(frame) -> int:
+    _w, _h, bgra = frame
+    step = max(16, len(bgra) // 4000)
+    total = 0
+    for i in range(0, len(bgra), step):
+        total = (total * 131 + bgra[i]) & 0xFFFFFFFF
+    return total

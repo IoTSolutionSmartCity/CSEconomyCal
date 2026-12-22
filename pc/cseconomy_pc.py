@@ -255,7 +255,14 @@ def main() -> None:
     print("Keep this window open while playing.", flush=True)
     if sys.platform.startswith("win"):
         KILLFEED.start()
-        print("Kill feed capture is on. A frame is saved when you die or get a kill.", flush=True)
+        print("Kill feed capture is on.", flush=True)
+        frame = __import__("screen_capture").capture_cs2_bgra()
+        if frame:
+            path = __import__("screen_capture").save_capture("startup.bmp", frame)
+            print("Startup capture saved:", path, flush=True)
+        else:
+            print("Startup capture failed:", __import__("screen_capture").last_error(), flush=True)
+            print("Use windowed or borderless CS2, and keep the game visible.", flush=True)
     threading.Thread(target=status_loop, daemon=True).start()
     api.serve_forever()
 

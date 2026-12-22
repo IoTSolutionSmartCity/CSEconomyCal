@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from screen_capture import capture_cs2_bgra, killfeed_crop, save_capture
+from screen_capture import capture_cs2_bgra, frame_fingerprint, killfeed_crop, last_error, save_capture
 
 ROOT = Path(__file__).resolve().parent
 TEMPLATE_DIR = ROOT / "killfeed_templates"
@@ -104,8 +104,11 @@ class KillFeedWatcher:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.latest = None
+        self.latest_full = None
+        self.last_print = 0
         self.seen_guns: list[dict] = []
         self.running = False
+        self.last_status = "not started"
 
     def start(self) -> None:
         if self.running:
@@ -119,8 +122,30 @@ class KillFeedWatcher:
             if frame:
                 crop = killfeed_crop(frame)
                 with self.lock:
+                    previous = self.latest
                     self.latest = crop
+                    self.latest_full = frame
+                    self.last_status = "watching CS2"
+                now = time.time()
+                if previous and frame_fingerprint(previous) != frame_fingerprint(crop) and now - self.last_print > 0.8:
+                    self._save_event("feed", crop, frame)
+                    self.last_print = now
+            else:
+                with self.lock:
+                    self.last_status = last_error() or "capture failed"
+                now = time.time()
+                if now - self.last_print > 5:
+                    print("Kill feed capture:", self.last_status, flush=True)
+                    self.last_print = now
             time.sleep(0.12)
+
+    def _save_event(self, kind: str, crop, frame) -> Path | None:
+        stamp = time.strftime("%H%M%S")
+        path = save_capture("kill_%s_%s.bmp" % (stamp, kind), crop)
+        if frame:
+            save_capture("full_%s_%s.bmp" % (stamp, kind), frame)
+        print("Captured", path, flush=True)
+        return path
 
     def on_event(self, kind: str) -> dict | None:
         with self.lock:
@@ -129,9 +154,11 @@ class KillFeedWatcher:
             frame = capture_cs2_bgra()
             crop = killfeed_crop(frame) if frame else None
         if crop is None:
+            print("Kill capture failed:", last_error() or "no frame", flush=True)
             return None
-        stamp = time.strftime("%H%M%S")
-        save_capture("kill_%s_%s.bmp" % (stamp, kind), crop)
+        with self.lock:
+            frame = self.latest_full
+        self._save_event(kind, crop, frame)
         gun = classify_weapon(crop)
         if kind != "local_death":
             return {"kind": kind, "gun": gun, "enemy": False}
