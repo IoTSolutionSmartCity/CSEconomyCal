@@ -126,10 +126,8 @@ class KillFeedWatcher:
                     self.latest = crop
                     self.latest_full = frame
                     self.last_status = "watching CS2"
-                now = time.time()
-                if previous and frame_fingerprint(previous) != frame_fingerprint(crop) and now - self.last_print > 0.8:
-                    self._save_event("feed", crop, frame)
-                    self.last_print = now
+                # Keep the latest frame in memory only. Saving every visual
+                # change floods the disk because the game image never stays still.
             else:
                 with self.lock:
                     self.last_status = last_error() or "capture failed"
