@@ -1,4 +1,4 @@
-"""Capture the CS2 window from the desktop. PrintWindow is unreliable for CS2."""
+"""Copy the CS2 window, or one part of it, from the desktop. PrintWindow is unreliable for CS2."""
 
 from __future__ import annotations
 
@@ -7,7 +7,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 CAPTURE_DIR = ROOT / "captures"
+# Kill feed area of the CS2 window: left, top, right, bottom as fractions.
+KILLFEED_BOX = (0.55, 0.0, 1.0, 0.42)
 LAST_ERROR = ""
+_API = None
 
 
 def last_error() -> str:
@@ -37,14 +40,62 @@ def _save_bmp(path: Path, width: int, height: int, bgra: bytes) -> None:
     path.write_bytes(bytes(header) + bytes(pixel_bytes))
 
 
-def _find_cs2_hwnd(user32):
+def _api():
+    """Load user32/gdi32 once, with 64-bit safe handle types."""
+    global _API
+    if _API is not None:
+        return _API
     import ctypes
     from ctypes import wintypes
 
+    user32 = ctypes.WinDLL("user32")
+    gdi32 = ctypes.WinDLL("gdi32")
+    try:
+        user32.SetProcessDPIAware()
+    except Exception:
+        pass
+    enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    signatures = (
+        (user32.EnumWindows, wintypes.BOOL, [enum_proc, wintypes.LPARAM]),
+        (user32.IsWindowVisible, wintypes.BOOL, [wintypes.HWND]),
+        (user32.GetWindowTextLengthW, ctypes.c_int, [wintypes.HWND]),
+        (user32.GetWindowTextW, ctypes.c_int, [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]),
+        (user32.FindWindowW, wintypes.HWND, [wintypes.LPCWSTR, wintypes.LPCWSTR]),
+        (user32.GetForegroundWindow, wintypes.HWND, []),
+        (user32.GetWindowRect, wintypes.BOOL, [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]),
+        (user32.GetDC, wintypes.HDC, [wintypes.HWND]),
+        (user32.ReleaseDC, ctypes.c_int, [wintypes.HWND, wintypes.HDC]),
+        (gdi32.CreateCompatibleDC, wintypes.HDC, [wintypes.HDC]),
+        (gdi32.CreateCompatibleBitmap, wintypes.HBITMAP, [wintypes.HDC, ctypes.c_int, ctypes.c_int]),
+        (gdi32.SelectObject, wintypes.HGDIOBJ, [wintypes.HDC, wintypes.HGDIOBJ]),
+        (
+            gdi32.BitBlt,
+            wintypes.BOOL,
+            [wintypes.HDC] + [ctypes.c_int] * 4 + [wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD],
+        ),
+        (
+            gdi32.GetDIBits,
+            ctypes.c_int,
+            [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT]
+            + [ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT],
+        ),
+        (gdi32.DeleteObject, wintypes.BOOL, [wintypes.HGDIOBJ]),
+        (gdi32.DeleteDC, wintypes.BOOL, [wintypes.HDC]),
+    )
+    for func, restype, argtypes in signatures:
+        func.restype = restype
+        func.argtypes = argtypes
+    _API = (user32, gdi32, enum_proc)
+    return _API
+
+
+def _find_cs2_hwnd(user32, enum_proc):
+    import ctypes
+
     found = []
 
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    def enum_proc(hwnd, _lparam):
+    @enum_proc
+    def collect(hwnd, _lparam):
         if not user32.IsWindowVisible(hwnd):
             return True
         length = user32.GetWindowTextLengthW(hwnd)
@@ -57,13 +108,21 @@ def _find_cs2_hwnd(user32):
             found.append(hwnd)
         return True
 
-    user32.EnumWindows(enum_proc, 0)
+    user32.EnumWindows(collect, 0)
+    front = user32.GetForegroundWindow()
+    if front in found:
+        return front
     if found:
         return found[0]
     return user32.FindWindowW(None, "Counter-Strike 2")
 
 
-def capture_cs2_bgra():
+def capture_cs2_bgra(box=None, require_foreground=False):
+    """Copy the CS2 window from the desktop as (width, height, BGRA bytes).
+
+    box limits the copy to one part of the window, given as fractions
+    (left, top, right, bottom). Only that part is read from the screen.
+    """
     global LAST_ERROR
     LAST_ERROR = ""
     if not sys.platform.startswith("win"):
@@ -72,16 +131,14 @@ def capture_cs2_bgra():
     import ctypes
     from ctypes import wintypes
 
-    user32 = ctypes.windll.user32
-    gdi32 = ctypes.windll.gdi32
-    try:
-        user32.SetProcessDPIAware()
-    except Exception:
-        pass
-
-    hwnd = _find_cs2_hwnd(user32)
+    user32, gdi32, enum_proc = _api()
+    hwnd = _find_cs2_hwnd(user32, enum_proc)
     if not hwnd:
         LAST_ERROR = "CS2 window not found"
+        return None
+    if require_foreground and user32.GetForegroundWindow() != hwnd:
+        # The desktop copy would show whatever window covers the game.
+        LAST_ERROR = "CS2 is not the active window"
         return None
 
     rect = wintypes.RECT()
@@ -94,13 +151,14 @@ def capture_cs2_bgra():
     if width < 100 or height < 100:
         LAST_ERROR = "CS2 window is too small"
         return None
-
-    screen_dc = user32.GetDC(0)
-    mem_dc = gdi32.CreateCompatibleDC(screen_dc)
-    bitmap = gdi32.CreateCompatibleBitmap(screen_dc, width, height)
-    gdi32.SelectObject(mem_dc, bitmap)
-    # Desktop copy works for windowed and borderless CS2. Exclusive fullscreen can still fail.
-    gdi32.BitBlt(mem_dc, 0, 0, width, height, screen_dc, left, top, 0x00CC0020)
+    if box:
+        x0, y0 = int(width * box[0]), int(height * box[1])
+        x1, y1 = int(width * box[2]), int(height * box[3])
+        left, top = left + x0, top + y0
+        width, height = x1 - x0, y1 - y0
+        if width <= 0 or height <= 0:
+            LAST_ERROR = "capture box is empty"
+            return None
 
     class BITMAPINFOHEADER(ctypes.Structure):
         _fields_ = [
@@ -124,33 +182,23 @@ def capture_cs2_bgra():
     header.biPlanes = 1
     header.biBitCount = 32
     buf = (ctypes.c_char * (width * height * 4))()
-    gdi32.GetDIBits(mem_dc, bitmap, 0, height, buf, ctypes.byref(header), 0)
+
+    screen_dc = user32.GetDC(None)
+    mem_dc = gdi32.CreateCompatibleDC(screen_dc)
+    bitmap = gdi32.CreateCompatibleBitmap(screen_dc, width, height)
+    old_bitmap = gdi32.SelectObject(mem_dc, bitmap)
+    # Desktop copy works for windowed and borderless CS2. Exclusive fullscreen can still fail.
+    copied = gdi32.BitBlt(mem_dc, 0, 0, width, height, screen_dc, left, top, 0x00CC0020)
+    # GetDIBits needs the bitmap deselected first.
+    gdi32.SelectObject(mem_dc, old_bitmap)
+    rows = gdi32.GetDIBits(mem_dc, bitmap, 0, height, buf, ctypes.byref(header), 0) if copied else 0
     gdi32.DeleteObject(bitmap)
     gdi32.DeleteDC(mem_dc)
-    user32.ReleaseDC(0, screen_dc)
-    LAST_ERROR = ""
+    user32.ReleaseDC(None, screen_dc)
+    if not copied or rows != height:
+        LAST_ERROR = "could not copy the CS2 window from the screen"
+        return None
     return width, height, bytes(buf)
-
-
-def crop_bgra(frame, left: int, top: int, right: int, bottom: int):
-    width, height, bgra = frame
-    left = max(0, min(width, left))
-    right = max(left, min(width, right))
-    top = max(0, min(height, top))
-    bottom = max(top, min(height, bottom))
-    out_w = right - left
-    out_h = bottom - top
-    rows = []
-    stride = width * 4
-    for y in range(top, bottom):
-        start = y * stride + left * 4
-        rows.append(bgra[start : start + out_w * 4])
-    return out_w, out_h, b"".join(rows)
-
-
-def killfeed_crop(frame):
-    width, height, _bgra = frame
-    return crop_bgra(frame, int(width * 0.55), 0, width, int(height * 0.42))
 
 
 def save_capture(name: str, frame) -> Path:
@@ -160,11 +208,3 @@ def save_capture(name: str, frame) -> Path:
     _save_bmp(path, width, height, bgra)
     return path
 
-
-def frame_fingerprint(frame) -> int:
-    _w, _h, bgra = frame
-    step = max(16, len(bgra) // 4000)
-    total = 0
-    for i in range(0, len(bgra), step):
-        total = (total * 131 + bgra[i]) & 0xFFFFFFFF
-    return total

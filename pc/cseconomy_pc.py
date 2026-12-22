@@ -115,17 +115,17 @@ class GsiHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         with STATE_LOCK:
+            player = GSI_STATE.get("player") or {}
             previous = {
-                "player": {
-                    "state": dict((GSI_STATE.get("player") or {}).get("state") or {}),
-                }
+                "provider": {"steamid": (GSI_STATE.get("provider") or {}).get("steamid")},
+                "player": {"steamid": player.get("steamid"), "state": dict(player.get("state") or {})},
             }
             merge_state(GSI_STATE, payload)
             LAST_GSI = time.time()
             TRACKER.update(GSI_STATE, LAST_GSI, LAST_GSI)
             event = kill_event(previous, GSI_STATE)
         if event:
-            # Capture immediately: the kill feed disappears after a few seconds.
+            # Only queues the capture, so the reply to CS2 is not held up.
             KILLFEED.on_event(event)
         self.send_response(200)
         self.end_headers()
@@ -231,6 +231,17 @@ def status_loop() -> None:
         time.sleep(0.5)
 
 
+def lower_priority() -> None:
+    """Let the game win whenever both want the CPU."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), 0x00004000)  # below normal
+
+
 def main() -> None:
     PHOTOS.mkdir(exist_ok=True)
     if "--install-gsi" in sys.argv or sys.platform.startswith("win"):
@@ -254,6 +265,10 @@ def main() -> None:
     print("  Status page http://127.0.0.1:%d/" % API_PORT, flush=True)
     print("Keep this window open while playing.", flush=True)
     if sys.platform.startswith("win"):
+        try:
+            lower_priority()
+        except Exception as exc:
+            print("Could not lower process priority:", exc, flush=True)
         KILLFEED.start()
         print("Kill feed capture is on.", flush=True)
         frame = __import__("screen_capture").capture_cs2_bgra()
