@@ -89,7 +89,8 @@ class EconomyTests(unittest.TestCase):
         self.assertEqual(snap["win"], 3250)
         self.assertEqual(len(snap["players"]), 5)
         self.assertEqual(snap["players"][0]["name"], "E1")
-        self.assertLess(snap["avg"], START_MONEY)
+        self.assertEqual(snap["avg"], START_MONEY)
+        self.assertEqual(snap["buy"], "PISTOL")
 
     def test_pistol_loss_then_second_round_bonus(self):
         self.snap(playing_state())
@@ -203,6 +204,25 @@ class EconomyTests(unittest.TestCase):
         snap = self.snap(freeze)
         guns = sorted((row["name"], row["gun"], row["n"]) for row in snap["kills"])
         self.assertEqual(guns, [("Enemy1", "AWP", 1), ("Enemy2", "AK47", 2)])
+
+    def test_estimate_does_not_stick_at_200(self):
+        self.snap(playing_state())
+        live = playing_state()
+        live["round"] = {"phase": "live"}
+        self.snap(live)
+        over = playing_state()
+        over["map"]["round"] = 1
+        over["map"]["team_t"]["score"] = 1
+        over["map"]["round_wins"] = {"1": "t_win_elimination"}
+        over["round"] = {"phase": "over", "win_team": "T"}
+        self.snap(over)
+        nxt = playing_state()
+        nxt["map"]["round"] = 1
+        nxt["map"]["team_t"]["score"] = 1
+        nxt["round"] = {"phase": "freezetime"}
+        snap = self.snap(nxt)
+        self.assertGreater(snap["avg"], 2000)
+        self.assertNotEqual(snap["players"][0]["money"], 200)
 
     def test_timeout_goes_idle(self):
         state = playing_state()

@@ -43,8 +43,7 @@ KILL_REWARDS = {
 }
 
 FULL_BUY_COST = {"T": 4700, "CT": 5500}
-FORCE_KEEP = 200
-ECO_SPEND = 200
+ECO_SPEND = 0
 PISTOL_SPEND = 650
 
 
@@ -88,11 +87,11 @@ def estimate_spend(money: int, side: str, pistol: bool) -> int:
     if pistol:
         return min(money, PISTOL_SPEND)
     call = buy_call(money, side, False)
-    if call == "ECO":
-        return min(money, ECO_SPEND)
-    if call == "FORCE":
-        return max(0, money - FORCE_KEEP)
-    return min(money, FULL_BUY_COST.get(side, 4700))
+    if call == "FULL":
+        return min(money, FULL_BUY_COST.get(side, 4700))
+    # If a full buy is not affordable, assume they save instead of dumping
+    # almost everything. Forcing every round made the estimate stick at $200.
+    return min(money, ECO_SPEND)
 
 
 def other_side(side: str) -> str:
@@ -205,6 +204,7 @@ class SideBook:
     def reset_half(self, start_money: int) -> None:
         self.loss_count = STARTING_LOSS_COUNT
         self.money = [start_money] * TEAM_SIZE
+        self.bank = [start_money] * TEAM_SIZE
         self.bought_round = 0
         self.last_buy = "PISTOL"
 
@@ -221,11 +221,13 @@ class SideBook:
         if self.bought_round == round_no:
             return
         pistol = round_no in PISTOL_ROUNDS
+        self.bank = list(self.money)
         spent = []
         for cash in self.money:
             spent.append(clamp_money(cash - estimate_spend(cash, side, pistol)))
         self.money = spent
-        self.last_buy = buy_call(self.average() + estimate_spend(self.average(), side, pistol), side, pistol)
+        call = buy_call(int(round(sum(self.bank) / TEAM_SIZE)), side, pistol)
+        self.last_buy = "ECO" if call == "FORCE" else call
         self.bought_round = round_no
 
 
@@ -349,19 +351,15 @@ class EconomyTracker:
             if round_phase != "freezetime" and avg_money < 2000:
                 buy = "LOW"
         else:
-            avg_money = enemy_book.average()
-            team_money = enemy_book.total()
-            buy = enemy_book.last_buy if round_phase != "freezetime" else buy_call(
-                avg_money + estimate_spend(avg_money, enemy_side, pistol), enemy_side, pistol
-            )
-            if round_phase == "freezetime":
-                buy = buy_call(
-                    int(round(sum(min(MAX_MONEY, m + estimate_spend(m, enemy_side, pistol)) for m in enemy_book.money) / TEAM_SIZE)),
-                    enemy_side,
-                    pistol,
-                )
+            if round_phase == "over" or not enemy_book.bought_round:
+                shown = enemy_book.money
+            else:
+                shown = enemy_book.bank
+            avg_money = int(round(sum(shown) / TEAM_SIZE))
+            team_money = int(sum(shown))
+            buy = enemy_book.last_buy
             players = []
-            for i, cash in enumerate(enemy_book.money):
+            for i, cash in enumerate(shown):
                 players.append(
                     {
                         "id": "E%d" % (i + 1),
