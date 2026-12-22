@@ -43,8 +43,10 @@ KILL_REWARDS = {
 }
 
 FULL_BUY_COST = {"T": 4700, "CT": 5500}
+FORCE_SPEND = {"T": 3200, "CT": 3700}
 ECO_SPEND = 0
 PISTOL_SPEND = 650
+FORCE_KEEP = 900
 
 
 def clamp_money(value: int) -> int:
@@ -83,15 +85,42 @@ def buy_call(avg_money: int, side: str, pistol: bool) -> str:
     return "FULL"
 
 
-def estimate_spend(money: int, side: str, pistol: bool) -> int:
+def choose_buy(money: int, side: str, pistol: bool, round_no: int, last_won: bool | None, loss_count: int) -> str:
     if pistol:
+        return "PISTOL"
+    if money >= (4500 if side == "CT" else 4000):
+        return "FULL"
+    # Round after pistol: winners usually buy, losers usually save.
+    if round_no in (2, 14):
+        return "FORCE" if last_won else "ECO"
+    if money < 2000:
+        return "ECO"
+    if last_won is False and (money >= 2800 or loss_count >= 3):
+        return "FORCE"
+    if loss_count >= 3 and money >= 2500:
+        return "FORCE"
+    return "ECO"
+
+
+def estimate_spend(money: int, side: str, pistol: bool, buy: str | None = None) -> int:
+    if pistol or buy == "PISTOL":
         return min(money, PISTOL_SPEND)
-    call = buy_call(money, side, False)
+    call = buy or buy_call(money, side, False)
     if call == "FULL":
         return min(money, FULL_BUY_COST.get(side, 4700))
-    # If a full buy is not affordable, assume they save instead of dumping
-    # almost everything. Forcing every round made the estimate stick at $200.
+    if call == "FORCE":
+        spend = min(money, FORCE_SPEND.get(side, 3200))
+        if money - spend < FORCE_KEEP and money > FORCE_KEEP:
+            spend = money - FORCE_KEEP
+        return max(0, spend)
     return min(money, ECO_SPEND)
+
+
+def kill_bonus_band(reason: str) -> tuple[int, int, int]:
+    reason = (reason or "").lower()
+    if "elimination" in reason:
+        return 100, 300, 600
+    return 0, 150, 450
 
 
 def other_side(side: str) -> str:
@@ -205,8 +234,13 @@ class SideBook:
         self.loss_count = STARTING_LOSS_COUNT
         self.money = [start_money] * TEAM_SIZE
         self.bank = [start_money] * TEAM_SIZE
+        self.low = [start_money] * TEAM_SIZE
+        self.high = [start_money] * TEAM_SIZE
+        self.low_bank = [start_money] * TEAM_SIZE
+        self.high_bank = [start_money] * TEAM_SIZE
         self.bought_round = 0
         self.last_buy = "PISTOL"
+        self.last_won = None
 
     def average(self) -> int:
         return int(round(sum(self.money) / TEAM_SIZE))
@@ -216,18 +250,45 @@ class SideBook:
 
     def apply_payout(self, amount: int) -> None:
         self.money = [clamp_money(m + amount) for m in self.money]
+        self.low = [clamp_money(m + amount) for m in self.low]
+        self.high = [clamp_money(m + amount) for m in self.high]
+
+    def apply_kill_band(self, low: int, likely: int, high: int) -> None:
+        self.low = [clamp_money(m + low) for m in self.low]
+        self.money = [clamp_money(m + likely) for m in self.money]
+        self.high = [clamp_money(m + high) for m in self.high]
 
     def apply_buy(self, side: str, round_no: int) -> None:
         if self.bought_round == round_no:
             return
         pistol = round_no in PISTOL_ROUNDS
         self.bank = list(self.money)
-        spent = []
-        for cash in self.money:
-            spent.append(clamp_money(cash - estimate_spend(cash, side, pistol)))
-        self.money = spent
-        call = buy_call(int(round(sum(self.bank) / TEAM_SIZE)), side, pistol)
-        self.last_buy = "ECO" if call == "FORCE" else call
+        self.low_bank = list(self.low)
+        self.high_bank = list(self.high)
+        self.last_buy = choose_buy(
+            int(round(sum(self.bank) / TEAM_SIZE)),
+            side,
+            pistol,
+            round_no,
+            self.last_won,
+            self.loss_count,
+        )
+        self.money = [
+            clamp_money(cash - estimate_spend(cash, side, pistol, self.last_buy))
+            for cash in self.bank
+        ]
+        # Low cash assumes the poorer buy path: save unless a full buy is forced by money.
+        self.low = []
+        for cash in self.low_bank:
+            low_buy = "PISTOL" if pistol else ("FULL" if cash >= (4500 if side == "CT" else 4000) else "ECO")
+            self.low.append(clamp_money(cash - estimate_spend(cash, side, pistol, low_buy)))
+        # High cash assumes they spent less and kept more kill money.
+        self.high = []
+        for cash in self.high_bank:
+            high_buy = choose_buy(cash, side, pistol, round_no, self.last_won, self.loss_count)
+            if high_buy == "FORCE":
+                high_buy = "ECO"
+            self.high.append(clamp_money(cash - estimate_spend(cash, side, pistol, high_buy)))
         self.bought_round = round_no
 
 
@@ -357,6 +418,12 @@ class EconomyTracker:
                 shown = enemy_book.bank
             avg_money = int(round(sum(shown) / TEAM_SIZE))
             team_money = int(sum(shown))
+            if round_phase == "over" or not enemy_book.bought_round:
+                low_shown = enemy_book.low
+                high_shown = enemy_book.high
+            else:
+                low_shown = enemy_book.low_bank
+                high_shown = enemy_book.high_bank
             buy = enemy_book.last_buy
             players = []
             for i, cash in enumerate(shown):
@@ -397,6 +464,8 @@ class EconomyTracker:
             "plant_loss": T_PLANT_LOSS_BONUS,
             "team": team_money,
             "avg": avg_money,
+            "avg_low": int(round(sum(low_shown) / TEAM_SIZE)) if mode == "estimate" else avg_money,
+            "avg_high": int(round(sum(high_shown) / TEAM_SIZE)) if mode == "estimate" else avg_money,
             "buy": buy,
             "us_money": us_money if us_money is not None else -1,
             "players": players,
@@ -411,6 +480,11 @@ class EconomyTracker:
         bonus = loss_bonus(loser.loss_count)
         winner.apply_payout(reward)
         loser.apply_payout(bonus)
+        low_k, mid_k, high_k = kill_bonus_band(reason)
+        winner.apply_kill_band(low_k, mid_k, high_k)
+        loser.apply_kill_band(low_k, mid_k, high_k)
+        winner.last_won = True
+        loser.last_won = False
         reason_l = (reason or "").lower()
         planted = "bomb" in reason_l or "defuse" in reason_l
         if planted and lose_team == "T":
@@ -464,6 +538,8 @@ def empty_snapshot() -> dict:
         "plant_loss": 0,
         "team": 0,
         "avg": 0,
+        "avg_low": 0,
+        "avg_high": 0,
         "buy": "",
         "us_money": -1,
         "players": [],

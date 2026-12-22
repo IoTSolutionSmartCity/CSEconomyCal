@@ -344,8 +344,12 @@ static void draw_cs(uint16_t *fb)
     draw_ascii(fb, 220, 160, line, 2, COL_GREEN);
 
     draw_ascii(fb, 28, 220, exact ? "TEAM" : "EST", 2, COL_MUTED);
-    snprintf(line, sizeof(line), "$%d", cs->team);
+    snprintf(line, sizeof(line), "$%d", exact ? cs->team : cs->avg);
     draw_ascii(fb, 28, 252, line, 2, COL_WHITE);
+    if (!exact && cs->avg_high > cs->avg_low) {
+        snprintf(line, sizeof(line), "$%d-%d", cs->avg_low, cs->avg_high);
+        draw_ascii(fb, 28, 284, line, 1, COL_MUTED);
+    }
 
     draw_ascii(fb, 220, 220, "BUY", 2, COL_MUTED);
     draw_ascii(fb, 220, 252, cs->buy[0] ? cs->buy : "--", 2, buy_color(cs->buy));

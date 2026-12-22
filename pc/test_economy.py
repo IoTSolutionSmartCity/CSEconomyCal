@@ -224,6 +224,24 @@ class EconomyTests(unittest.TestCase):
         self.assertGreater(snap["avg"], 2000)
         self.assertNotEqual(snap["players"][0]["money"], 200)
 
+    def test_round_two_depends_on_pistol_result(self):
+        self.snap(playing_state())
+        over = playing_state()
+        over["map"]["round"] = 1
+        over["map"]["team_t"]["score"] = 1
+        over["map"]["round_wins"] = {"1": "t_win_elimination"}
+        over["round"] = {"phase": "over", "win_team": "T"}
+        self.snap(over)
+        nxt = playing_state()
+        nxt["map"]["round"] = 1
+        nxt["map"]["team_t"]["score"] = 1
+        nxt["round"] = {"phase": "freezetime"}
+        snap = self.snap(nxt)
+        self.assertEqual(snap["buy"], "FORCE")
+        self.assertLessEqual(snap["avg_low"], snap["avg"])
+        self.assertLessEqual(snap["avg"], snap["avg_high"])
+        self.assertGreater(snap["avg_high"], snap["avg_low"])
+
     def test_timeout_goes_idle(self):
         state = playing_state()
         snap = self.tracker.update(state, self.now, self.now - 30)

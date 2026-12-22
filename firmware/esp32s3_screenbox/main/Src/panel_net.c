@@ -520,6 +520,8 @@ bool panel_cs_apply_json(const char *json, panel_data_t *data)
     data->cs.plant_loss = json_int(root, "plant_loss", 0);
     data->cs.team = json_int(root, "team", 0);
     data->cs.avg = json_int(root, "avg", 0);
+    data->cs.avg_low = json_int(root, "avg_low", data->cs.avg);
+    data->cs.avg_high = json_int(root, "avg_high", data->cs.avg);
     data->cs.us_money = json_int(root, "us_money", -1);
     data->cs.player_count = 0;
     cJSON *players = cJSON_GetObjectItem(root, "players");

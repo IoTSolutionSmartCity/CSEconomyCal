@@ -101,6 +101,8 @@ typedef struct {
     int plant_loss;
     int team;
     int avg;
+    int avg_low;
+    int avg_high;
     char buy[8];
     int us_money;
     cs_player_t players[5];
