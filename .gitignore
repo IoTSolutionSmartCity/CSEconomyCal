@@ -1,0 +1,12 @@
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+venv/
+pc/photos/
+firmware/esp32s3_screenbox/build/
+firmware/esp32s3_screenbox/managed_components/
+firmware/esp32s3_screenbox/sdkconfig.old
+*.bin
+*.elf
+*.map

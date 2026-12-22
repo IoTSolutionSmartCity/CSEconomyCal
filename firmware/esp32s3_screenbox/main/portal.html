@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ScreenBox setup</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0d0f14; color: #fff; font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  main { max-width: 520px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { font-size: 24px; margin: 0 0 6px; }
+  h2 { font-size: 17px; margin: 0 0 12px; }
+  p, .hint { color: #b9c0cc; }
+  .card { background: #171a21; border-radius: 16px; padding: 16px; margin-top: 14px; }
+  label { display: block; margin: 12px 0 6px; color: #b9c0cc; font-size: 14px; }
+  input, select { width: 100%; box-sizing: border-box; padding: 12px; border-radius: 10px; border: 1px solid #444b57; background: #1b1e25; color: #fff; font-size: 16px; }
+  button { width: 100%; margin-top: 12px; padding: 12px 14px; border: 0; border-radius: 10px; background: #2563eb; color: #fff; font-size: 16px; }
+  button.secondary { background: #262a33; }
+  button:disabled { opacity: .45; }
+  .nets { display: grid; gap: 8px; margin-top: 12px; }
+  .net { display: flex; justify-content: space-between; gap: 12px; width: 100%; margin: 0; text-align: left; background: #1b1e25; border: 1px solid #444b57; }
+  .net.on { outline: 2px solid #66ccff; }
+  .net span { color: #b9c0cc; }
+  .msg { min-height: 1.3em; margin-top: 10px; color: #66ff99; }
+  .msg.bad { color: #ff9c9c; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>ScreenBox</h1>
+  <p>Choose the home Wi-Fi, then pick the bus route and stop.</p>
+
+  <section class="card">
+    <h2>1. Home Wi-Fi</h2>
+    <button type="button" class="secondary" id="scan">Scan nearby Wi-Fi</button>
+    <div class="nets" id="nets"></div>
+    <label for="pass">Wi-Fi password</label>
+    <input id="pass" type="password" autocomplete="current-password">
+    <button type="button" id="join">Connect</button>
+    <div class="msg" id="wifiMsg"></div>
+  </section>
+
+  <section class="card">
+    <h2>2. KMB bus</h2>
+    <p class="hint" id="busHint">Connect Wi-Fi first. Then choose a route and a stop.</p>
+    <label for="routeFilter">Find a route</label>
+    <input id="routeFilter" type="text" placeholder="1A" disabled>
+    <label for="route">Route</label>
+    <select id="route" disabled></select>
+    <label for="stop">Direction and stop</label>
+    <select id="stop" disabled></select>
+    <div class="msg" id="busMsg"></div>
+  </section>
+
+  <form class="card" id="saveForm" method="POST" action="/save">
+    <h2>3. Other widgets</h2>
+    <label for="pc">Windows PC address</label>
+    <input id="pc" name="pc" placeholder="192.168.1.20">
+    <label for="ical">Calendar iCal link</label>
+    <input id="ical" name="ical">
+    <label for="note">Note</label>
+    <input id="note" name="note">
+    <label for="ctitle">Countdown title</label>
+    <input id="ctitle" name="ctitle">
+    <label for="cdate">Countdown date</label>
+    <input id="cdate" name="cdate" placeholder="YYYY-MM-DD">
+    <label for="city">Weather city</label>
+    <input id="city" name="city" value="Hong Kong">
+    <div class="row">
+      <div>
+        <label for="fxfrom">Currency from</label>
+        <input id="fxfrom" name="fxfrom" value="USD">
+      </div>
+      <div>
+        <label for="fxto">Currency to</label>
+        <input id="fxto" name="fxto" value="HKD">
+      </div>
+    </div>
+    <label for="site">Website to watch</label>
+    <input id="site" name="site">
+    <label for="link">Web link</label>
+    <input id="link" name="link">
+    <input type="hidden" name="route" id="routeField">
+    <input type="hidden" name="stop" id="stopField">
+    <input type="hidden" name="dir" id="dirField" value="O">
+    <button type="submit" id="save">Save and restart</button>
+    <div class="msg" id="saveMsg"></div>
+  </form>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let chosen = "";
+let routes = [];
+
+function say(id, text, bad) {
+  $(id).textContent = text;
+  $(id).className = bad ? "msg bad" : "msg";
+}
+
+function bars(rssi) {
+  if (rssi >= -55) return "Strong";
+  if (rssi >= -70) return "Good";
+  return "Weak";
+}
+
+async function scan() {
+  say("wifiMsg", "Scanning…");
+  $("nets").innerHTML = "";
+  try {
+    const nets = await (await fetch("/api/scan")).json();
+    if (!nets.length) {
+      say("wifiMsg", "No Wi-Fi found. Scan again.", true);
+      return;
+    }
+    for (const net of nets) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "net" + (net.ssid === chosen ? " on" : "");
+      btn.innerHTML = "<b></b><span></span>";
+      btn.querySelector("b").textContent = net.ssid;
+      btn.querySelector("span").textContent = (net.lock ? "Locked · " : "Open · ") + bars(net.rssi);
+      btn.onclick = () => {
+        chosen = net.ssid;
+        document.querySelectorAll(".net").forEach((el) => el.classList.remove("on"));
+        btn.classList.add("on");
+        say("wifiMsg", "Selected " + net.ssid);
+      };
+      $("nets").appendChild(btn);
+    }
+    say("wifiMsg", "Tap your home Wi-Fi.");
+  } catch (e) {
+    say("wifiMsg", "Scan failed. Try again.", true);
+  }
+}
+
+async function join() {
+  if (!chosen) {
+    say("wifiMsg", "Choose a Wi-Fi network first.", true);
+    return;
+  }
+  say("wifiMsg", "Connecting to " + chosen + "…");
+  const body = new URLSearchParams({ ssid: chosen, pass: $("pass").value });
+  try {
+    const res = await fetch("/api/wifi", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
+    const data = await res.json();
+    if (!data.ok) {
+      say("wifiMsg", data.error || "Could not join that Wi-Fi.", true);
+      return;
+    }
+    say("wifiMsg", "Connected. Screen IP " + data.ip);
+    await loadBus();
+  } catch (e) {
+    say("wifiMsg", "Connect failed. Try again.", true);
+  }
+}
+
+function fillRoutes() {
+  const q = $("routeFilter").value.trim().toUpperCase();
+  const sel = $("route");
+  const keep = sel.value;
+  sel.innerHTML = "";
+  for (const route of routes) {
+    if (q && !route.includes(q)) continue;
+    const opt = document.createElement("option");
+    opt.value = route;
+    opt.textContent = route;
+    sel.appendChild(opt);
+  }
+  if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+}
+
+async function loadStops() {
+  const route = $("route").value;
+  $("stop").innerHTML = "";
+  $("stop").disabled = true;
+  if (!route) return;
+  say("busMsg", "Loading stops for " + route + "…");
+  try {
+    const stops = await (await fetch("/api/kmb/stops?route=" + encodeURIComponent(route))).json();
+    for (const stop of stops) {
+      const opt = document.createElement("option");
+      opt.value = stop.id + "|" + stop.dir;
+      opt.textContent = stop.label;
+      $("stop").appendChild(opt);
+    }
+    $("stop").disabled = !stops.length;
+    say("busMsg", stops.length ? "Choose the stop you use." : "No stops for that route.", !stops.length);
+  } catch (e) {
+    say("busMsg", "Could not load stops.", true);
+  }
+}
+
+async function loadBus() {
+  $("busHint").textContent = "Choose a route, then the stop and direction.";
+  $("routeFilter").disabled = false;
+  $("route").disabled = false;
+  say("busMsg", "Loading routes…");
+  try {
+    routes = await (await fetch("/api/kmb/routes")).json();
+    fillRoutes();
+    const cfg = await (await fetch("/api/config")).json();
+    if (cfg.route) {
+      $("routeFilter").value = cfg.route;
+      fillRoutes();
+      $("route").value = cfg.route;
+    }
+    await loadStops();
+    if (cfg.stop) $("stop").value = cfg.stop + "|" + (cfg.dir || "O");
+    say("busMsg", "Choose the stop you use.");
+  } catch (e) {
+    say("busMsg", "Could not load KMB routes. Check the Wi-Fi connection.", true);
+  }
+}
+
+function fillConfig(cfg) {
+  for (const key of ["pc", "ical", "note", "ctitle", "cdate", "city", "fxfrom", "fxto", "site", "link"]) {
+    if (cfg[key]) $(key).value = cfg[key];
+  }
+}
+
+$("scan").onclick = scan;
+$("join").onclick = join;
+$("routeFilter").oninput = fillRoutes;
+$("route").onchange = loadStops;
+$("saveForm").onsubmit = (ev) => {
+  const stop = $("stop").value;
+  if ($("route").value && stop) {
+    $("routeField").value = $("route").value;
+    $("stopField").value = stop.split("|")[0];
+    $("dirField").value = stop.split("|")[1] || "O";
+  }
+};
+
+(async () => {
+  const status = await (await fetch("/api/status")).json();
+  const cfg = await (await fetch("/api/config")).json();
+  fillConfig(cfg);
+  if (status.online) {
+    say("wifiMsg", "Already connected. Screen IP " + status.ip);
+    await loadBus();
+  } else {
+    await scan();
+  }
+})();
+</script>
+</body>
+</html>
