@@ -18,6 +18,7 @@ from pathlib import Path
 
 from economy import EconomyTracker, empty_snapshot, merge_state
 from install_gsi import install as install_gsi
+from killfeed import KillFeedWatcher, kill_event
 from pc_stats import PHOTOS, photo_names, snapshot as pc_snapshot
 
 GSI_HOST = "127.0.0.1"
@@ -32,6 +33,8 @@ TRACKER = EconomyTracker()
 LAST_GSI = 0.0
 LAST_SNAPSHOT = empty_snapshot()
 LAST_PRINT = ""
+PREV_GSI: dict = {}
+KILLFEED = KillFeedWatcher()
 
 
 def _is_lan_ip(ip: str) -> bool:
@@ -85,6 +88,11 @@ def refresh_snapshot() -> dict:
             LAST_SNAPSHOT = empty_snapshot()
         else:
             LAST_SNAPSHOT = TRACKER.update(GSI_STATE, now, LAST_GSI)
+            observed = KILLFEED.observed_kills()
+            if observed and LAST_SNAPSHOT.get("mode") == "estimate":
+                LAST_SNAPSHOT["kills"] = observed
+                if KILLFEED.observed_rifle() and LAST_SNAPSHOT.get("buy") in ("ECO", "PISTOL", ""):
+                    LAST_SNAPSHOT["buy"] = "FORCE"
         return dict(LAST_SNAPSHOT)
 
 
@@ -107,9 +115,18 @@ class GsiHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         with STATE_LOCK:
+            previous = {
+                "player": {
+                    "state": dict((GSI_STATE.get("player") or {}).get("state") or {}),
+                }
+            }
             merge_state(GSI_STATE, payload)
             LAST_GSI = time.time()
             TRACKER.update(GSI_STATE, LAST_GSI, LAST_GSI)
+            event = kill_event(previous, GSI_STATE)
+        if event:
+            # Capture immediately: the kill feed disappears after a few seconds.
+            KILLFEED.on_event(event)
         self.send_response(200)
         self.end_headers()
 
@@ -236,6 +253,9 @@ def main() -> None:
     print("  Screen URL  http://%s:%d/api/cs" % (ip, API_PORT), flush=True)
     print("  Status page http://127.0.0.1:%d/" % API_PORT, flush=True)
     print("Keep this window open while playing.", flush=True)
+    if sys.platform.startswith("win"):
+        KILLFEED.start()
+        print("Kill feed capture is on. A frame is saved when you die or get a kill.", flush=True)
     threading.Thread(target=status_loop, daemon=True).start()
     api.serve_forever()
 

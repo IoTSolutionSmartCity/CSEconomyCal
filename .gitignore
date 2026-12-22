@@ -4,6 +4,7 @@ __pycache__/
 .venv/
 venv/
 pc/photos/
+pc/captures/
 firmware/esp32s3_screenbox/build/
 firmware/esp32s3_screenbox/managed_components/
 firmware/esp32s3_screenbox/sdkconfig.old
